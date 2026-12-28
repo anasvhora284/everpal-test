@@ -1,0 +1,4 @@
+<!doctype html><meta name=viewport content="width=device-width"><body style="margin:0;background:#222;color:#fff;font:16px sans-serif">
+<video id=v src="avc.mp4" muted loop autoplay playsinline style="width:100%"></video>
+<canvas id=c width=320 height=180 style="width:100%"></canvas><div>Top: video. Bottom: the same video drawn by the page.</div>
+<script>const x=c.getContext('2d');(function f(){if(v.readyState>1)x.drawImage(v,0,0,320,180);requestAnimationFrame(f)})();v.play().catch(e=>document.title='play: '+e.message)</script>

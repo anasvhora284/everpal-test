@@ -1,0 +1,162 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#111;color:#eee;font:16px sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0}
+canvas{width:100%;height:100%;display:block}
+.card{position:absolute;width:90px;height:120px;border-radius:8px;animation:spin 2s linear infinite}
+@keyframes spin{to{transform:rotate3d(1,1,0,360deg)}}
+.glass{position:absolute;left:10%;right:10%;top:25%;bottom:25%;backdrop-filter:blur(12px);background:#fff2;border-radius:20px}
+</style>
+<div id="stage"></div>
+<script>
+"use strict";
+const A = window.Android || {report: (s, t) => console.log(s, t), step: s => console.log(s), done: () => console.log("done")};
+const stage = document.getElementById("stage");
+window.onerror = (msg, src, line) => A.report("WARN", "JavaScript error: " + msg + " (line " + line + ")");
+window.onunhandledrejection = e => A.report("WARN", "JavaScript error: " + e.reason);
+
+const frame = () => new Promise(requestAnimationFrame);
+// Run draw(t) every frame for ms; returns frames per second.
+async function measure(ms, draw) {
+  await frame();
+  const t0 = performance.now(); let n = 0, t = t0;
+  while (t - t0 < ms) { if (draw) draw(t - t0, n); await frame(); t = performance.now(); n++; }
+  return Math.round(n * 1000 / (t - t0));
+}
+function speed(name, fps) { A.report(fps < 10 ? "WARN" : "PASS", name + ": " + fps + " fps"); }
+function canvas() {
+  const c = document.createElement("canvas");
+  c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio;
+  stage.appendChild(c); return c;
+}
+
+async function webgl() {
+  const c = canvas(), gl = c.getContext("webgl2");
+  if (!gl) { A.report("FAIL", "WebGL2 is not available"); return; }
+  let lost = false;
+  c.addEventListener("webglcontextlost", e => { e.preventDefault(); lost = true; });
+  const shader = (type, src) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, `#version 300 es
+    uniform float t; uniform int base; out vec2 uv;
+    void main(){ int i = base + gl_InstanceID; float f = float(i);
+      vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+      vec2 at = fract(vec2(f * 0.618, f * 0.414) + t * 0.0001 * (1.0 + mod(f, 5.0))) * 2.0 - 1.0;
+      uv = q; gl_Position = vec4(at + q * 0.06, 0, 1); }`));
+  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, `#version 300 es
+    precision mediump float; uniform sampler2D s; in vec2 uv; out vec4 o;
+    void main(){ o = texture(s, uv); }`));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  gl.useProgram(p);
+  const tex = [], px = new Uint32Array(1024 * 1024);
+  for (let k = 0; k < 64; k++) {   // 64 x 4 MB = 256 MB
+    for (let i = 0; i < px.length; i++) px[i] = 0xff000000 | ((i ^ (k * 0x40404)) * 13);
+    const x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1024, 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(px.buffer));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    tex.push(x);
+  }
+  const err = gl.getError();
+  const t = gl.getUniformLocation(p, "t"), base = gl.getUniformLocation(p, "base");
+  gl.viewport(0, 0, c.width, c.height);
+  const fps = await measure(6000, ms => {
+    gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform1f(t, ms);
+    for (let k = 0; k < 64; k++) {
+      gl.bindTexture(gl.TEXTURE_2D, tex[k]); gl.uniform1i(base, k * 313);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 313);
+    }
+  });
+  if (lost || gl.isContextLost()) A.report("FAIL", "WebGL context was lost");
+  else if (err) A.report("WARN", "WebGL error " + err + " while loading 256 MB of textures");
+  else speed("WebGL2, 256 MB textures, 20000 objects", fps);
+  tex.forEach(x => gl.deleteTexture(x));
+  const e = gl.getExtension("WEBGL_lose_context"); if (e && !lost) e.loseContext();
+}
+
+async function sprites() {
+  const c = canvas(), g = c.getContext("2d");
+  const ball = document.createElement("canvas"); ball.width = ball.height = 64;
+  const b = ball.getContext("2d"), gr = b.createRadialGradient(24, 24, 4, 32, 32, 32);
+  gr.addColorStop(0, "#fff"); gr.addColorStop(1, "#07f0"); b.fillStyle = gr; b.fillRect(0, 0, 64, 64);
+  speed("canvas 2D, 3000 sprites", await measure(5000, t => {
+    g.fillStyle = "#111"; g.fillRect(0, 0, c.width, c.height);
+    for (let i = 0; i < 3000; i++) g.drawImage(ball, (i * 97 + t * (1 + i % 7) / 8) % c.width, (i * 53 + t * (1 + i % 5) / 9) % c.height);
+  }));
+}
+
+async function css3d() {
+  stage.style.perspective = "600px";
+  for (let i = 0; i < 60; i++) {
+    const d = document.createElement("div"); d.className = "card";
+    d.style.cssText = `left:${(i % 5) * 20}%;top:${Math.floor(i / 5) * 8}%;background:hsl(${i * 23},80%,55%);animation-delay:-${i / 17}s`;
+    stage.appendChild(d);
+  }
+  const g = document.createElement("div"); g.className = "glass"; stage.appendChild(g);
+  speed("CSS 3D with backdrop blur", await measure(5000));
+}
+
+async function scroll() {
+  const box = document.createElement("div");
+  box.style.cssText = "position:absolute;inset:0;overflow:auto";
+  let h = "";
+  for (let i = 0; i < 8000; i++) h += `<div style="padding:8px;background:hsl(${i % 360},40%,20%);border-radius:6px;box-shadow:0 2px 4px #000">Row ${i}: the quick brown fox jumps over the lazy dog</div>`;
+  box.innerHTML = h; stage.appendChild(box);
+  speed("8000-row scroll", await measure(5000, () => box.scrollTop += 120));
+}
+
+async function images() {
+  const c = document.createElement("canvas"); c.width = c.height = 4096;
+  const g = c.getContext("2d");
+  const gr = g.createLinearGradient(0, 0, 4096, 4096);
+  gr.addColorStop(0, "#f00"); gr.addColorStop(.5, "#0f0"); gr.addColorStop(1, "#00f");
+  g.fillStyle = gr; g.fillRect(0, 0, 4096, 4096);
+  const blob = await new Promise(ok => c.toBlob(ok, "image/jpeg", .9));
+  if (!blob) { A.report("FAIL", "4096x4096 image could not be encoded"); return; }
+  const t = performance.now(), held = [];
+  for (let i = 0; i < 6; i++) held.push(await createImageBitmap(blob));
+  const view = canvas(); view.getContext("2d").drawImage(held[5], 0, 0, view.width, view.height);
+  await frame(); await frame();
+  A.report(held.every(x => x.width === 4096) ? "PASS" : "FAIL", "decoded six 4096x4096 images in " + Math.round(performance.now() - t) + " ms");
+  held.forEach(x => x.close());
+}
+
+async function svg() {
+  stage.innerHTML = `<svg width="100%" height="100%" viewBox="0 0 400 800">
+    <filter id="f"><feTurbulence id="n" baseFrequency="0.02" numOctaves="3"/><feDisplacementMap in="SourceGraphic" scale="30"/><feGaussianBlur stdDeviation="2"/></filter>
+    <g filter="url(#f)">${Array.from({length: 40}, (_, i) => `<circle cx="${(i % 5) * 80 + 40}" cy="${Math.floor(i / 5) * 90 + 60}" r="36" fill="hsl(${i * 29},80%,55%)"/>`).join("")}</g></svg>`;
+  const n = document.getElementById("n");
+  speed("animated SVG filters", await measure(5000, t => n.setAttribute("baseFrequency", (0.02 + 0.01 * Math.sin(t / 300)).toFixed(4))));
+}
+
+async function cpu() {
+  await frame(); await frame();
+  let t = performance.now(), s = 0;
+  for (let i = 0; i < 100000000; i++) s = (s + Math.imul(i, i)) | 0;
+  const js = Math.round(performance.now() - t);
+  // f(n): s += i*i for i < n, as WebAssembly
+  const code = new Uint8Array([0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127, 3,2,1,0, 7,5,1,1,102,0,0,
+    10,33,1,31,1,2,127, 3,64, 32,1,32,2,32,2,108,106,33,1, 32,2,65,1,106,34,2, 32,0,72,13,0, 11, 32,1,11]);
+  const {instance} = await WebAssembly.instantiate(code);
+  t = performance.now();
+  const w = instance.exports.f(100000000);
+  const wasm = Math.round(performance.now() - t);
+  A.report(w === s ? "PASS" : "FAIL", "CPU: JavaScript " + js + " ms, WebAssembly " + wasm + " ms, results " + (w === s ? "agree" : "DIFFER"));
+}
+
+(async () => {
+  for (const [name, part] of [["WebGL2", webgl], ["canvas sprites", sprites], ["CSS 3D", css3d], ["long page scroll", scroll],
+                              ["large images", images], ["SVG filters", svg], ["CPU", cpu]]) {
+    stage.replaceChildren(); stage.style.perspective = "";
+    A.step(name);
+    try { await part(); } catch (e) { A.report("FAIL", name + ": " + e.message); }
+  }
+  A.done();
+})();
+</script>
